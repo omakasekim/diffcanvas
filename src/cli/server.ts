@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { buildStoryboardGraph } from '../core/diffParser.ts';
 import { DEMO_FEATURE_DIFF, DEMO_UNIFIED_DIFF } from '../core/demoDataset.ts';
+import { checkLocalApiRequest, isSafeGitRange } from './security.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -31,6 +32,9 @@ function parseArgs(argv: string[]) {
     else if (arg.startsWith('--port=')) port = Number(arg.slice(7)) || 4321;
     else if (!arg.startsWith('-')) range = arg;
   }
+  if (range !== 'working' && !isSafeGitRange(range)) {
+    throw new Error(`Invalid git range argument: ${JSON.stringify(range)}`);
+  }
   return { range, demo, port, noOpen };
 }
 
@@ -52,7 +56,11 @@ async function readGitDiff(cwd: string, range: string): Promise<string> {
     });
     return lastCommit;
   }
-  const { stdout } = await execFileAsync('git', ['diff', range, '--unified=5'], {
+  if (!isSafeGitRange(range)) {
+    throw new Error(`Refusing unsafe git range: ${JSON.stringify(range)}`);
+  }
+  // --end-of-options guarantees git never parses the range as a flag.
+  const { stdout } = await execFileAsync('git', ['diff', '--unified=5', '--end-of-options', range], {
     cwd,
     maxBuffer: 16 * 1024 * 1024,
   });
@@ -109,6 +117,14 @@ export async function startCli(argv: string[]) {
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+    if (url.pathname.startsWith('/api/')) {
+      const guard = checkLocalApiRequest({ host: req.headers.host, origin: req.headers.origin }, port);
+      if (!guard.ok) {
+        res.writeHead(guard.status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: guard.reason }));
+        return;
+      }
+    }
     if (url.pathname === '/api/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));
@@ -116,6 +132,11 @@ export async function startCli(argv: string[]) {
     }
     if (url.pathname === '/api/graph') {
       const reqRange = url.searchParams.get('range') ?? range;
+      if (reqRange !== 'working' && reqRange !== '' && reqRange !== 'demo-batch' && !isSafeGitRange(reqRange)) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Invalid git range' }));
+        return;
+      }
       const reqDemo = url.searchParams.get('demo') === '1' || (demo && !url.searchParams.has('range'));
       const graph = await loadStoryboard(cwd, reqRange, reqDemo);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
