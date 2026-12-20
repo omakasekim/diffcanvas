@@ -22,8 +22,8 @@ npx diffcanvas HEAD~3..HEAD        # Visualize a commit range in your current gi
 
 ## Architecture
 
-- `src/core/diffParser.ts` — Streaming unified diff parser, symbol extractor, cross-file call/import linker, and impact scorer.
-- `src/cli/server.ts` & `bin/diffcanvas.js` — Node ESM server serving `/api/graph` (staged + unstaged or arbitrary commit ranges with clean `--demo` fallback) and static client assets.
+- `src/core/diffParser.ts` — Unified diff parser (hunk-count aware), symbol extractor, cross-file call/import linker, and impact scorer.
+- `src/cli/server.ts` & `bin/diffcanvas.js` — Node ESM server on `127.0.0.1` serving `/api/graph` (staged + unstaged or a commit range with clean `--demo` fallback) and static client assets. Ranges must look like git revisions (`main`, `HEAD~3..HEAD`, `v1.2.0...main`) and are passed after `--end-of-options`; `/api/*` rejects non-loopback `Host` headers (DNS rebinding) and cross-origin callers (`src/cli/security.ts`).
 - `src/App.tsx` & `src/components/DiffDrawer.tsx` — Dark-mode (`#0B0F17` / `#111827`) interactive spatial storyboard and diff inspector.
 
 ## Verify

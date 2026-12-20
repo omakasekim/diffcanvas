@@ -35,6 +35,9 @@ export function parseUnifiedDiff(rawDiff: string): ParsedFileDiff[] {
   let currentHunk: DiffHunk | null = null;
   let oldLn = 0;
   let newLn = 0;
+  // Lines still expected in the current hunk according to its "@@ -a,b +c,d @@" header.
+  let oldLeft = 0;
+  let newLeft = 0;
 
   const flushHunk = () => {
     if (current && currentHunk) {
@@ -52,6 +55,39 @@ export function parseUnifiedDiff(rawDiff: string): ParsedFileDiff[] {
   };
 
   for (const line of lines) {
+    // Inside a hunk the header counts decide what a line is, so a removed line such as
+    // "-- a/note" is not mistaken for a "--- a/" file header.
+    if (current && currentHunk && (oldLeft > 0 || newLeft > 0)) {
+      if (line.startsWith('+')) {
+        const content = line.slice(1);
+        current.additions += 1;
+        currentHunk.lines.push({ type: 'add', oldLine: null, newLine: newLn, content });
+        newLn += 1;
+        newLeft -= 1;
+        extractImportSpec(content, current.imports);
+        continue;
+      }
+      if (line.startsWith('-')) {
+        const content = line.slice(1);
+        current.deletions += 1;
+        currentHunk.lines.push({ type: 'del', oldLine: oldLn, newLine: null, content });
+        oldLn += 1;
+        oldLeft -= 1;
+        continue;
+      }
+      if (line.startsWith(' ') || line === '') {
+        const content = line.startsWith(' ') ? line.slice(1) : '';
+        currentHunk.lines.push({ type: 'context', oldLine: oldLn, newLine: newLn, content });
+        oldLn += 1;
+        newLn += 1;
+        oldLeft -= 1;
+        newLeft -= 1;
+        extractImportSpec(content, current.imports);
+        continue;
+      }
+      if (line.startsWith('\\')) continue; // "\ No newline at end of file"
+    }
+
     if (line.startsWith('diff --git ')) {
       flushFile();
       const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
@@ -95,6 +131,8 @@ export function parseUnifiedDiff(rawDiff: string): ParsedFileDiff[] {
       if (hm) {
         oldLn = Number(hm[1]);
         newLn = Number(hm[3]);
+        oldLeft = hm[2] !== undefined ? Number(hm[2]) : 1;
+        newLeft = hm[4] !== undefined ? Number(hm[4]) : 1;
         currentHunk = {
           header: line,
           oldStart: oldLn,
@@ -121,8 +159,10 @@ export function parseUnifiedDiff(rawDiff: string): ParsedFileDiff[] {
       current.deletions += 1;
       currentHunk.lines.push({ type: 'del', oldLine: oldLn, newLine: null, content });
       oldLn += 1;
-    } else if (line.startsWith(' ') || line === '') {
-      const content = line.startsWith(' ') ? line.slice(1) : '';
+    } else if (line.startsWith(' ')) {
+      // Only reached when the hunk header under-counted (hand-edited diffs); blank lines
+      // past the counted range, such as the diff's trailing newline, are not content.
+      const content = line.slice(1);
       currentHunk.lines.push({ type: 'context', oldLine: oldLn, newLine: newLn, content });
       oldLn += 1;
       newLn += 1;
