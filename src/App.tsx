@@ -25,6 +25,7 @@ import type { ImpactLevel, ImpactNode, StoryboardGraph } from './core/types.ts';
 import { DiffDrawer } from './components/DiffDrawer.tsx';
 import { SchemaDriftStudio } from './components/SchemaDriftStudio.tsx';
 import { computePrMetrics } from './core/prMetrics.ts';
+import { buildStoryboardSvg } from './core/svgExport.ts';
 
 type LayoutMode = 'swimlanes' | 'impact' | 'radial';
 type AppMode = 'git-flow' | 'schema-drift';
@@ -161,7 +162,11 @@ export function App() {
       .then((r) => (r.ok ? r.json() : null))
       .then((data: StoryboardGraph | null) => {
         if (active && data && Array.isArray(data.nodes)) {
-          setRangeMode('working');
+          // Show what the CLI actually served: a demo, the working tree, or its commit range.
+          const label = data.rangeLabel;
+          setRangeMode(
+            data.isDemo ? 'demo-auth' : label === 'working' || label === 'working tree' ? 'working' : label,
+          );
           applyGraph(data, 'swimlanes');
         }
       })
@@ -438,43 +443,7 @@ export function App() {
     dragRef.current = null;
   };
 
-  const buildSvgExport = () => {
-    const pad = 80;
-    const maxX = Math.max(1000, ...nodes.map((n) => n.x + 280)) + pad;
-    const maxY = Math.max(680, ...nodes.map((n) => n.y + 140)) + pad;
-    const edgePaths = graph.edges
-      .map((edge) => {
-        const s = nodesById.get(edge.source);
-        const t = nodesById.get(edge.target);
-        if (!s || !t) return '';
-        const x1 = s.x + 250;
-        const y1 = s.y + 44;
-        const x2 = t.x;
-        const y2 = t.y + 44;
-        const cx = (x1 + x2) / 2;
-        const color = edge.kind === 'calls' ? '#38bdf8' : '#a78bfa';
-        return `<path d="M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}" fill="none" stroke="${color}" stroke-width="2" stroke-opacity="0.7" />`;
-      })
-      .join('\n');
-
-    const nodeBoxes = nodes
-      .map((n) => {
-        const stroke = n.impact === 'high' ? '#f43f5e' : n.impact === 'medium' ? '#f59e0b' : '#10b981';
-        return `<g transform="translate(${n.x},${n.y})">
-          <rect width="250" height="96" rx="12" fill="#111827" stroke="${stroke}" stroke-width="2" />
-          <text x="14" y="26" fill="#f8fafc" font-family="monospace" font-size="13" font-weight="700">${n.name}</text>
-          <text x="14" y="48" fill="#94a3b8" font-family="monospace" font-size="11">${n.filePath}</text>
-          <text x="14" y="72" fill="${stroke}" font-family="sans-serif" font-size="11">${n.impact.toUpperCase()} (${n.impactScore}) · +${n.additions} -${n.deletions}</text>
-        </g>`;
-      })
-      .join('\n');
-
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${maxX}" height="${maxY}" viewBox="0 0 ${maxX} ${maxY}">
-      <rect width="100%" height="100%" fill="#0B0F17" />
-      ${edgePaths}
-      ${nodeBoxes}
-    </svg>`;
-  };
+  const buildSvgExport = () => buildStoryboardSvg(nodes, graph.edges);
 
   const exportSvg = () => {
     const svg = buildSvgExport();
@@ -599,6 +568,10 @@ export function App() {
               <option value="demo-auth">Preset: Keyring Auth Refactor (TS)</option>
               <option value="demo-batch">Preset: Worker Concurrency PR (TS)</option>
               <option value="demo-polyglot">Preset: Rust + Python + TS Engine</option>
+              {isLocalServer &&
+                !['working', 'HEAD~1..HEAD', 'HEAD~3..HEAD', 'demo-auth', 'demo-batch', 'demo-polyglot', 'custom'].includes(rangeMode) && (
+                  <option value={rangeMode}>{rangeMode}</option>
+                )}
               {rangeMode === 'custom' && <option value="custom">Custom Uploaded / Pasted Diff</option>}
             </select>
           </div>

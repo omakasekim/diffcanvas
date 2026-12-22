@@ -259,21 +259,37 @@ function resolveImportMatch(sourcePath: string, importSpec: string, allFiles: Pa
   const baseSpec = cleanSpec.split('/').pop() ?? cleanSpec;
   const srcDir = sourcePath.split('/').slice(0, -1).join('/');
 
+  const normalized =
+    importSpec.startsWith('.') && srcDir
+      ? `${srcDir}/${importSpec}`.replace(/\/[^/]+\/\.\.\//g, '/').replace('/./', '/').replace(/\.(ts|tsx|js|jsx|mjs)$/, '')
+      : null;
+  const slashBase = `/${baseSpec}`;
+
   return allFiles.find((f) => {
     if (f.path === sourcePath) return false;
-    const noExt = f.path.replace(/\.(ts|tsx|js|jsx|mjs|py|rs|go)$/, '');
-    if (importSpec.startsWith('.') && srcDir) {
-      const normalized = `${srcDir}/${importSpec}`.replace(/\/[^/]+\/\.\.\//g, '/').replace('/./', '/').replace(/\.(ts|tsx|js|jsx|mjs)$/, '');
-      if (noExt === normalized || noExt === `${normalized}/index`) return true;
+    let noExt = noExtCache.get(f);
+    if (noExt === undefined) {
+      noExt = f.path.replace(/\.(ts|tsx|js|jsx|mjs|py|rs|go)$/, '');
+      noExtCache.set(f, noExt);
     }
-    return noExt.endsWith(`/${baseSpec}`) || noExt === baseSpec;
+    if (normalized !== null && (noExt === normalized || noExt === `${normalized}/index`)) return true;
+    return noExt.endsWith(slashBase) || noExt === baseSpec;
   });
 }
 
-function countIdentifierCalls(lines: DiffLine[], symbolName: string): number {
-  if (symbolName.length < 3) return 0;
+const noExtCache = new WeakMap<ParsedFileDiff, string>();
+
+/** A whole word followed by "(", "," or ")": what callPattern() matches for a plain identifier. */
+const CALL_TOKEN_RE = /(?<![A-Za-z0-9_])[A-Za-z0-9_]+(?![A-Za-z0-9_])(?=\s*[(,)])/g;
+
+function callPattern(symbolName: string): RegExp {
   const escaped = symbolName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`\\b${escaped}\\b(?:\\s*\\(|\\s*[,)])`);
+  return new RegExp(`\\b${escaped}\\b(?:\\s*\\(|\\s*[,)])`);
+}
+
+export function countIdentifierCalls(lines: DiffLine[], symbolName: string): number {
+  if (symbolName.length < 3) return 0;
+  const re = callPattern(symbolName);
   let hits = 0;
   for (const l of lines) {
     if (l.type === 'del') continue;
@@ -392,27 +408,51 @@ export function buildStoryboardGraph(
     edges.push({ id: key, source, target, kind, label });
   };
 
+  // Same result as countIdentifierCalls(srcLines, name) > 0, but each source's lines are scanned once:
+  // a plain identifier is "called" when it appears as a whole word followed by "(", "," or ")".
+  const plainName = /^[A-Za-z0-9_]+$/;
+  const fallbackRes = new Map<string, RegExp>();
   for (const src of draftNodes) {
-    const srcLines = src.hunks.flatMap((h) => h.lines);
+    const srcLines = src.hunks.flatMap((h) => h.lines).filter((l) => l.type !== 'del');
+    const calledTokens = new Set<string>();
+    for (const l of srcLines) {
+      for (const m of l.content.matchAll(CALL_TOKEN_RE)) calledTokens.add(m[0]);
+    }
     for (const dst of draftNodes) {
-      if (src.id === dst.id) continue;
-      if (dst.kind !== 'module' && countIdentifierCalls(srcLines, dst.name) > 0) {
-        addEdge(src.id, dst.id, 'calls', `calls ${dst.name}()`);
+      if (src.id === dst.id || dst.kind === 'module' || dst.name.length < 3) continue;
+      let called: boolean;
+      if (plainName.test(dst.name)) {
+        called = calledTokens.has(dst.name);
+      } else {
+        let re = fallbackRes.get(dst.name);
+        if (!re) {
+          re = callPattern(dst.name);
+          fallbackRes.set(dst.name, re);
+        }
+        called = srcLines.some((l) => re!.test(l.content));
       }
+      if (called) addEdge(src.id, dst.id, 'calls', `calls ${dst.name}()`);
     }
   }
 
+  const nodesByFile = new Map<string, typeof draftNodes>();
+  for (const n of draftNodes) {
+    const list = nodesByFile.get(n.filePath);
+    if (list) list.push(n);
+    else nodesByFile.set(n.filePath, [n]);
+  }
+  const linkedPairs = new Set(edges.map((e) => `${e.source}\n${e.target}`));
   for (const f of files) {
-    const srcNodes = draftNodes.filter((n) => n.filePath === f.path);
-    const primarySrc = srcNodes[0];
+    const primarySrc = nodesByFile.get(f.path)?.[0];
     if (!primarySrc) continue;
     for (const spec of f.imports) {
       const targetFile = resolveImportMatch(f.path, spec, files);
       if (!targetFile) continue;
-      const dstNodes = draftNodes.filter((n) => n.filePath === targetFile.path);
+      const dstNodes = nodesByFile.get(targetFile.path) ?? [];
       for (const dst of dstNodes) {
-        const alreadyLinked = edges.some((e) => e.source === primarySrc.id && e.target === dst.id);
+        const alreadyLinked = linkedPairs.has(`${primarySrc.id}\n${dst.id}`);
         if (!alreadyLinked && dst.exported) {
+          linkedPairs.add(`${primarySrc.id}\n${dst.id}`);
           addEdge(primarySrc.id, dst.id, 'imports', `imports ${targetFile.path.split('/').pop()}`);
         }
       }
@@ -432,19 +472,35 @@ export function buildStoryboardGraph(
     reverseAdj.set(e.target, arr);
   }
 
+  // Upstream BFS over integer ids with a visit stamp instead of a fresh Set per node.
+  const indexOf = new Map<string, number>();
+  for (const d of draftNodes) if (!indexOf.has(d.id)) indexOf.set(d.id, indexOf.size);
+  for (const e of edges) {
+    if (!indexOf.has(e.source)) indexOf.set(e.source, indexOf.size);
+    if (!indexOf.has(e.target)) indexOf.set(e.target, indexOf.size);
+  }
+  const revIdx: number[][] = Array.from({ length: indexOf.size }, () => []);
+  for (const [target, sources] of reverseAdj) {
+    revIdx[indexOf.get(target)!] = sources.map((src) => indexOf.get(src)!);
+  }
+  const stamp = new Uint32Array(indexOf.size);
+  const queue = new Int32Array(indexOf.size);
+  let epoch = 0;
   const upstreamCount = (startId: string): number => {
-    const seen = new Set<string>([startId]);
-    const queue = [startId];
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
-      for (const prev of reverseAdj.get(cur) ?? []) {
-        if (!seen.has(prev)) {
-          seen.add(prev);
-          queue.push(prev);
+    const start = indexOf.get(startId)!;
+    epoch += 1;
+    stamp[start] = epoch;
+    queue[0] = start;
+    let tail = 1;
+    for (let qi = 0; qi < tail; qi++) {
+      for (const prev of revIdx[queue[qi]]) {
+        if (stamp[prev] !== epoch) {
+          stamp[prev] = epoch;
+          queue[tail++] = prev;
         }
       }
     }
-    return seen.size - 1;
+    return tail - 1;
   };
 
   // Group nodes cleanly into columns by moduleGroup/topological tier
