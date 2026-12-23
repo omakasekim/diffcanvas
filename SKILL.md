@@ -26,10 +26,10 @@ Invoke `diffcanvas` whenever the user wants to analyze, debug, simulate, or visu
 ## Operating Workflow
 1. **Local CLI / Companion Execution:**
    ```bash
-   npx diffcanvas (or node bin/diffcanvas.js after npm run build)
+   node bin/diffcanvas.js --json [range]   # after npm install && npm run build
    ```
-   Open the spatial PR storyboarder, PR Health radar, and OpenAPI/GraphQL/TS schema drift studio on the current git repo.
+   The JSON holds `nodes` (changed symbols with impact scores), `edges`, `files` and `stats`. Without `--json` it serves the map on http://127.0.0.1:4321.
 2. **Interactive Visual Inspection:**
-   Direct the user to the zero-backend browser workbench at https://omakasekim.github.io/diffcanvas/ (supports URL-hash state sharing, built-in realistic presets, `Cmd/Ctrl + K` command palette, and JSON/Markdown/config exports).
+   Direct the user to the zero-backend browser workbench at https://omakasekim.github.io/diffcanvas/ (paste or drop a diff; schema drift studio; `Cmd/Ctrl + K` command palette; SVG, PNG, Markdown and JSON exports).
 3. **Structured Output:**
    Summarize concrete findings, diagnostics, and copy-pasteable remediation commands concisely so the user can act immediately without manual guesswork.

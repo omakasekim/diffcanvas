@@ -8,7 +8,8 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
-import type { DiffLine, ImpactEdge, ImpactNode } from '../core/types.ts';
+import { pairSplitLines } from '../core/splitView.ts';
+import type { ImpactEdge, ImpactNode } from '../core/types.ts';
 
 interface Props {
   node: ImpactNode;
@@ -40,34 +41,6 @@ function highlightCode(text: string) {
       <span key={idx}>{p}</span>
     ),
   );
-}
-
-function pairSplitLines(lines: DiffLine[]) {
-  const rows: Array<{
-    oldLn: number | null;
-    oldText: string;
-    oldType: 'del' | 'context' | 'empty';
-    newLn: number | null;
-    newText: string;
-    newType: 'add' | 'context' | 'empty';
-  }> = [];
-  for (const l of lines) {
-    if (l.type === 'context') {
-      rows.push({ oldLn: l.oldLine, oldText: l.content, oldType: 'context', newLn: l.newLine, newText: l.content, newType: 'context' });
-    } else if (l.type === 'del') {
-      rows.push({ oldLn: l.oldLine, oldText: l.content, oldType: 'del', newLn: null, newText: '', newType: 'empty' });
-    } else {
-      const last = rows[rows.length - 1];
-      if (last && last.oldType === 'del' && last.newType === 'empty') {
-        last.newLn = l.newLine;
-        last.newText = l.content;
-        last.newType = 'add';
-      } else {
-        rows.push({ oldLn: null, oldText: '', oldType: 'empty', newLn: l.newLine, newText: l.content, newType: 'add' });
-      }
-    }
-  }
-  return rows;
 }
 
 export function DiffDrawer({ node, edges, nodesById, note, onUpdateNote, onSelectNode, onClose }: Props) {
@@ -152,7 +125,7 @@ export function DiffDrawer({ node, edges, nodesById, note, onUpdateNote, onSelec
               <div>
                 <div className="mb-1 text-[11px] font-medium text-slate-400">Callees / Dependencies ({outgoing.length})</div>
                 <div className="flex flex-wrap gap-1.5">
-                  {outgoing.length === 0 && <span className="text-[11px] text-slate-500">Leaf symbol</span>}
+                  {outgoing.length === 0 && <span className="text-[11px] text-slate-500">None in diff</span>}
                   {outgoing.map((e) => {
                     const dst = nodesById.get(e.target);
                     if (!dst) return null;
@@ -188,11 +161,11 @@ export function DiffDrawer({ node, edges, nodesById, note, onUpdateNote, onSelec
           />
         </section>
 
-        {/* Semantic Diff (Unified / Split) */}
+        {/* Diff (Unified / Split) */}
         <section className="space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Semantic Hunks ({node.hunks.length})
+              Hunks ({node.hunks.length})
             </span>
             <button
               type="button"

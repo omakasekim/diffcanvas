@@ -24,7 +24,10 @@ describe('diffcanvas PR Health & Migration Adapter', () => {
       'type User {\n  id: ID!\n  email: String!\n}',
       'type User {\n  id: ID!\n  email: String\n  orgId: ID!\n}',
     );
-    expect(gqlDrift.counts.breaking).toBe(1);
-    expect(gqlDrift.counts.warning).toBe(1);
+    // As graphql-js findBreakingChanges: String! -> String breaks readers of an output type, a new field does not.
+    expect(gqlDrift.items.map((i) => [i.path, i.severity])).toEqual([['User.email', 'breaking'], ['User.orgId', 'additive']]);
+    // In an input type a new non-null field breaks callers and a relaxed one does not.
+    const input = compareSchemas('input U {\n  id: ID!\n  email: String!\n}', 'input U {\n  id: ID!\n  email: String\n  orgId: ID!\n}');
+    expect(input.items.map((i) => [i.path, i.severity])).toEqual([['U.orgId', 'breaking'], ['U.email', 'warning']]);
   });
 });

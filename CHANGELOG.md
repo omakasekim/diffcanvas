@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- A clean working tree, an unknown range, or a folder without git showed the sample diff (or the last commit, labelled as the working tree). The CLI now says what is the case, and the range picker goes back if a range fails.
+- A request for `//`, which any website could trigger, crashed the CLI. A taken port or a missing browser opener did too. Unknown options were ignored.
+- Only one symbol per hunk was found, so a new file with ten functions counted as one symbol. Every changed line now belongs to exactly one symbol, and each symbol has its own added, modified or deleted state.
+- A file with staged and unstaged changes appeared twice with the same ids.
+- File names with spaces, non-ASCII letters or ` b/` were wrong or had a tab at the end. The mail signature of `git format-patch` counted as a removed line. `diff -u` files were not read. Git settings such as `diff.noprefix` broke the parser.
+- Words in comments and strings, and two functions of the same name, counted as calls. Imports were linked by last name only (`./util` to any `util.ts`); imports over several lines were missed.
+- The branch count missed `&&` and `||` with spaces around them and counted optional types. `latest.ts` counted as a test. A changed function body could count as a changed signature.
+- Schema drift: unreadable input was reported as "BACKWARD COMPATIBLE". One-line and nested TypeScript types, list items, unions, `nullable`, named enums, endpoints and parameters were not compared. For GraphQL output types a new field was called breaking and a field that becomes nullable was not.
+- The generated adapter treated nested fields as top-level ones, wrote `""` into required numbers, and could give `NaN` or `[object Object]`.
+- "Compatibility score" showed a risk (100 is worst). It is now called risk score.
+- Split view set removed and added lines side by side in the wrong order. Exports cut off cards with negative positions. Escape did not close the command palette.
+- The sample diffs had wrong hunk headers.
+
+### Added
+- `--json`, `--help`, `--version`; YAML input for OpenAPI; layout and view commands in the command palette.
+
+### Changed
+- New dependency `yaml` (page JS 226 kB to 341 kB, 108 kB compressed). The built CLI needs Node 20 or newer.
+
 ## 0.2.0 - 2026-12-22
 
 ### Changed

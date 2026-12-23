@@ -122,6 +122,7 @@ export function App() {
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [dragOver, setDragOver] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
 
   const [cam, setCam] = useState({ x: 32, y: 24, zoom: 0.88 });
@@ -149,6 +150,9 @@ export function App() {
       setTourIndex(0);
       setTourActive(false);
       setReviewedIds(new Set());
+      setReviewNotes({});
+      setPinnedIds(new Set());
+      setProblem(null);
       setCam({ x: 32, y: 24, zoom: 0.88 });
     },
     [layoutMode],
@@ -159,7 +163,12 @@ export function App() {
     if (!isLocalServer) return;
     let active = true;
     fetch('/api/graph')
-      .then((r) => (r.ok ? r.json() : null))
+      .then(async (r) => {
+        if (!r.headers.get('content-type')?.includes('json')) return null; // a plain file server
+        const data = (await r.json()) as StoryboardGraph & { error?: string };
+        if (!r.ok && active) setProblem(`The CLI could not read the diff: ${data.error}. Below is a sample.`);
+        return r.ok ? data : null;
+      })
       .then((data: StoryboardGraph | null) => {
         if (active && data && Array.isArray(data.nodes)) {
           // Show what the CLI actually served: a demo, the working tree, or its commit range.
@@ -189,14 +198,15 @@ export function App() {
   const exportMarkdownReport = () => {
     const lines = [
       `# diffcanvas Storyboard Report (${graph.rangeLabel})`,
-      `- PR Health Score: **${prMetrics.healthScore}/100** | Size: **${prMetrics.sizeGrade}** | Complexity Delta: **${prMetrics.complexityDelta >= 0 ? '+' : ''}${prMetrics.complexityDelta}**`,
+      ...(graph.isDemo ? ['', '_Sample data, not a real change._', ''] : []),
+      `- PR health score (rule of thumb, see README): **${prMetrics.healthScore}/100** | Size: **${prMetrics.sizeGrade}** | Branch points: **${prMetrics.complexityDelta >= 0 ? '+' : ''}${prMetrics.complexityDelta}**`,
       `- Files changed: ${graph.stats.filesChanged} | Symbols: ${graph.stats.symbolsChanged} | +${graph.stats.additions} / -${graph.stats.deletions}`,
       `- Impact breakdown: ${graph.stats.highImpactCount} high, ${graph.stats.mediumImpactCount} medium, ${graph.stats.lowImpactCount} low`,
       '',
       '## Recommended Review Order',
       ...tourOrder.map((n, i) => {
-        const noteStr = reviewNotes[n.id]?.trim() ? ` — _Note: ${reviewNotes[n.id].trim()}_` : '';
-        return `${i + 1}. \`${n.name}\` (\`${n.filePath}\`) — **${n.impact.toUpperCase()}** (risk ${n.impactScore}, +${n.additions}/-${n.deletions})${noteStr}`;
+        const noteStr = reviewNotes[n.id]?.trim() ? ` Note: ${reviewNotes[n.id].trim().replace(/\s*\n\s*/g, ' ')}` : '';
+        return `${i + 1}. \`${n.name.replace(/`/g, "'")}\` (\`${n.filePath.replace(/`/g, "'")}\`): **${n.impact.toUpperCase()}** (risk ${n.impactScore}, +${n.additions}/-${n.deletions})${noteStr}`;
       }),
     ].join('\n');
     const blob = new Blob([lines], { type: 'text/markdown' });
@@ -233,13 +243,17 @@ export function App() {
       rangeLabel: label,
       isDemo: false,
     });
-    if (built.nodes.length > 0) {
-      setRangeMode('custom');
-      applyGraph(built, layoutMode);
+    if (built.files.length === 0) {
+      setProblem(`${label}: no file change was found. Expected the output of "git diff" or a .patch file.`);
+      return;
     }
+    setAppMode('git-flow');
+    setRangeMode('custom');
+    applyGraph(built, layoutMode);
   };
 
   const handleRangeChange = async (mode: string) => {
+    const previous = rangeMode;
     setRangeMode(mode);
     if (mode === 'demo-auth') {
       applyGraph(
@@ -274,12 +288,13 @@ export function App() {
     if (!isLocalServer) return;
     try {
       const r = await fetch(`/api/graph?range=${encodeURIComponent(mode)}`);
-      if (r.ok) {
-        const data = (await r.json()) as StoryboardGraph;
-        applyGraph(data);
-      }
-    } catch {
-      /* ignore */
+      const data = (await r.json()) as StoryboardGraph & { error?: string };
+      if (!r.ok) throw new Error(data.error);
+      applyGraph(data);
+    } catch (e) {
+      // The picture still shows the previous range, so the picker must too.
+      setRangeMode(previous);
+      setProblem(`${mode} could not be loaded: ${e instanceof Error ? e.message : 'no answer from the CLI'}`);
     }
   };
 
@@ -399,7 +414,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [fitToView, tourOrder, tourIndex, focusNode]);
+  }, [fitToView, tourOrder, tourIndex, focusNode, cmdOpen]);
 
   const onPointerDownCanvas = (e: React.PointerEvent) => {
     if ((e.target as HTMLElement).closest('[data-node-card]')) return;
@@ -468,7 +483,10 @@ export function App() {
       if (ctx) {
         ctx.drawImage(img, 0, 0);
         canvas.toBlob((png) => {
-          if (!png) return;
+          if (!png) {
+            setProblem('The picture is too large for a PNG in this browser. Use the SVG export.');
+            return;
+          }
           const a = document.createElement('a');
           a.href = URL.createObjectURL(png);
           a.download = `diffcanvas-${graph.rangeLabel.replace(/[^a-z0-9-_]/gi, '_')}.png`;
@@ -477,6 +495,10 @@ export function App() {
         });
       }
       URL.revokeObjectURL(url);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      setProblem('The browser could not draw the picture. Use the SVG export.');
     };
     img.src = url;
   };
@@ -521,7 +543,7 @@ export function App() {
                 </span>
                 {graph.isDemo && (
                   <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-medium text-violet-300">
-                    INTERACTIVE DEMO
+                    SAMPLE DATA
                   </span>
                 )}
               </div>
@@ -579,7 +601,10 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setPasteOpen((v) => !v)}
+            onClick={() => {
+              setAppMode('git-flow');
+              setPasteOpen((v) => !v);
+            }}
             className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-xs font-medium text-sky-200 hover:bg-sky-500/20"
           >
             <ClipboardPaste className="h-3.5 w-3.5" />
@@ -595,6 +620,7 @@ export function App() {
               className="hidden"
               onChange={async (e) => {
                 const f = e.target.files?.[0];
+                e.target.value = ''; // the same file can be chosen again
                 if (f) loadRawDiffText(await f.text(), f.name);
               }}
             />
@@ -756,6 +782,17 @@ export function App() {
         </div>
       </header>
 
+      {(problem || (graph.notice && appMode === 'git-flow')) && (
+        <div role="status" className={`flex items-center justify-between gap-3 border-b border-slate-800 px-4 py-2 text-xs ${problem ? 'bg-rose-500/10 text-rose-200' : 'bg-sky-500/10 text-sky-200'}`}>
+          <span>{problem ?? graph.notice}</span>
+          {problem && (
+            <button type="button" onClick={() => setProblem(null)} aria-label="Dismiss message">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
       {appMode === 'schema-drift' ? (
         <SchemaDriftStudio />
       ) : (
@@ -764,7 +801,7 @@ export function App() {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0F172A] px-4 py-1.5 text-[11px]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-mono font-bold text-slate-300">
-            PR Health <span className={prMetrics.healthScore >= 80 ? 'text-emerald-400' : prMetrics.healthScore >= 60 ? 'text-amber-300' : 'text-rose-400'}>{prMetrics.healthScore}/100</span>
+            <span title="Starts at 100. Minus points for size, changed exported signatures, files that no changed test names, and more than 8 new branch points.">PR Health</span> <span className={prMetrics.healthScore >= 80 ? 'text-emerald-400' : prMetrics.healthScore >= 60 ? 'text-amber-300' : 'text-rose-400'}>{prMetrics.healthScore}/100</span>
           </span>
           {prMetrics.summaryBadges.map((b) => (
             <span
@@ -1207,6 +1244,29 @@ export function App() {
               className="w-full border-b border-slate-800 bg-[#111827] px-4 py-3 font-mono text-xs text-slate-100 focus:outline-none"
             />
             <div className="max-h-72 overflow-y-auto p-2 space-y-1">
+              {(
+                [
+                  ['Layout: lanes', () => handleLayoutChange('swimlanes')],
+                  ['Layout: tiers', () => handleLayoutChange('impact')],
+                  ['Layout: radial', () => handleLayoutChange('radial')],
+                  ['Open Schema Drift Studio', () => setAppMode('schema-drift')],
+                  ['Open Git & Code Flow', () => setAppMode('git-flow')],
+                ] as Array<[string, () => void]>
+              )
+                .filter(([label]) => label.toLowerCase().includes(cmdQuery.trim().toLowerCase()))
+                .map(([label, action]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => {
+                      action();
+                      setCmdOpen(false);
+                    }}
+                    className="block w-full rounded-lg px-3 py-1.5 text-left font-mono text-xs text-violet-200 hover:bg-slate-800/80"
+                  >
+                    {label}
+                  </button>
+                ))}
               {nodes
                 .filter((n) => !cmdQuery.trim() || `${n.name} ${n.filePath}`.toLowerCase().includes(cmdQuery.toLowerCase()))
                 .slice(0, 8)

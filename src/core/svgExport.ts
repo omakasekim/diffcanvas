@@ -2,15 +2,24 @@ import type { ImpactEdge, ImpactNode } from './types.ts';
 
 /** Escapes text for SVG/XML content and attribute values. */
 export function escapeXml(text: string): string {
-  return text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]!);
+  return text.replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]!);
 }
 
 /** Standalone SVG of the storyboard (cards + Bezier edges) for the SVG/PNG export buttons. */
 export function buildStoryboardSvg(nodes: ImpactNode[], edges: ImpactEdge[]): string {
   const nodesById = new Map(nodes.map((n) => [n.id, n]));
   const pad = 80;
-  const maxX = Math.max(1000, ...nodes.map((n) => n.x + 280)) + pad;
-  const maxY = Math.max(680, ...nodes.map((n) => n.y + 140)) + pad;
+  // The radial layout and dragged cards can have negative positions.
+  let [minX, minY, maxX, maxY] = [0, 0, 1000, 680];
+  for (const n of nodes) {
+    minX = Math.min(minX, n.x - pad);
+    minY = Math.min(minY, n.y - pad);
+    maxX = Math.max(maxX, n.x + 280);
+    maxY = Math.max(maxY, n.y + 140);
+  }
+  const width = Math.ceil(maxX + pad - minX);
+  const height = Math.ceil(maxY + pad - minY);
+  const cut = (t: string, max: number) => (Array.from(t).length > max ? `${Array.from(t).slice(0, max - 1).join('')}…` : t);
   const edgePaths = edges
     .map((edge) => {
       const s = nodesById.get(edge.source);
@@ -31,15 +40,15 @@ export function buildStoryboardSvg(nodes: ImpactNode[], edges: ImpactEdge[]): st
       const stroke = n.impact === 'high' ? '#f43f5e' : n.impact === 'medium' ? '#f59e0b' : '#10b981';
       return `<g transform="translate(${n.x},${n.y})">
           <rect width="250" height="96" rx="12" fill="#111827" stroke="${stroke}" stroke-width="2" />
-          <text x="14" y="26" fill="#f8fafc" font-family="monospace" font-size="13" font-weight="700">${escapeXml(n.name)}</text>
-          <text x="14" y="48" fill="#94a3b8" font-family="monospace" font-size="11">${escapeXml(n.filePath)}</text>
+          <text x="14" y="26" fill="#f8fafc" font-family="monospace" font-size="13" font-weight="700">${escapeXml(cut(n.name, 30))}</text>
+          <text x="14" y="48" fill="#94a3b8" font-family="monospace" font-size="11">${escapeXml(cut(n.filePath, 35))}</text>
           <text x="14" y="72" fill="${stroke}" font-family="sans-serif" font-size="11">${n.impact.toUpperCase()} (${n.impactScore}) · +${n.additions} -${n.deletions}</text>
         </g>`;
     })
     .join('\n');
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${maxX}" height="${maxY}" viewBox="0 0 ${maxX} ${maxY}">
-      <rect width="100%" height="100%" fill="#0B0F17" />
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${minX} ${minY} ${width} ${height}">
+      <rect x="${minX}" y="${minY}" width="100%" height="100%" fill="#0B0F17" />
       ${edgePaths}
       ${nodeBoxes}
     </svg>`;

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useDeferredValue, useMemo, useState } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -33,7 +33,9 @@ export function SchemaDriftStudio() {
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
   const [copiedAdapter, setCopiedAdapter] = useState(false);
 
-  const report = useMemo(() => compareSchemas(beforeText, afterText), [beforeText, afterText]);
+  const before = useDeferredValue(beforeText);
+  const after = useDeferredValue(afterText);
+  const report = useMemo(() => compareSchemas(before, after), [before, after]);
   const adapterCode = useMemo(() => generateMigrationAdapter(report), [report]);
   const presetName = SCHEMA_DRIFT_PRESETS.find((p) => p.id === presetId)?.name ?? 'Custom Schema';
 
@@ -97,7 +99,7 @@ export function SchemaDriftStudio() {
           </button>
           <button
             type="button"
-            onClick={() => downloadFile(JSON.stringify(report, null, 2), `schema-drift-${presetId}.json`, 'application/json')}
+            onClick={() => downloadFile(JSON.stringify({ ...report, fields: undefined }, null, 2), `schema-drift-${presetId}.json`, 'application/json')}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#111827] px-2.5 py-1 text-xs text-slate-200 hover:border-sky-500"
           >
             <FileJson className="h-3.5 w-3.5 text-sky-400" /> JSON
@@ -112,7 +114,7 @@ export function SchemaDriftStudio() {
           <div className="flex flex-col overflow-hidden">
             <div className="flex items-center justify-between border-b border-slate-800 bg-[#111827] px-3.5 py-1.5 text-xs font-semibold text-rose-300">
               <span>Before Schema ({report.beforeCount} fields)</span>
-              <span className="font-mono text-[10px] text-slate-500">OpenAPI · JSON Schema · TS Interface</span>
+              <span className="font-mono text-[10px] text-slate-500">OpenAPI (JSON, YAML) · JSON Schema · TypeScript · GraphQL</span>
             </div>
             <textarea
               value={beforeText}
@@ -148,13 +150,13 @@ export function SchemaDriftStudio() {
           <div className="rounded-xl border border-slate-800 bg-[#090D16] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Contract Compatibility Score</div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Risk score (0 is best)</div>
                 <div className="mt-0.5 flex items-baseline gap-2">
-                  <span className={`font-mono text-2xl font-extrabold ${report.counts.breaking > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
-                    {report.riskScore}/100
+                  <span className={`font-mono text-2xl font-extrabold ${report.error ? 'text-slate-500' : report.counts.breaking > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                    {report.error ? 'n/a' : `${report.riskScore}/100`}
                   </span>
                   <span className="text-xs text-slate-400">
-                    {report.counts.breaking > 0 ? 'MAJOR / BREAKING BUMP REQUIRED' : 'BACKWARD COMPATIBLE'}
+                    {report.error ? 'NOT COMPARED' : report.counts.breaking > 0 ? 'BREAKING CHANGES' : report.counts.warning > 0 ? 'NO BREAKING CHANGE, CHECK THE WARNINGS' : 'NO BREAKING CHANGE FOUND'}
                   </span>
                 </div>
               </div>
@@ -177,6 +179,10 @@ export function SchemaDriftStudio() {
               <div className="bg-emerald-400 transition-all" style={{ width: `${(report.counts.additive / totalItems) * 100}%` }} />
             </div>
           </div>
+
+          {report.error && (
+            <p role="alert" className="rounded-xl border border-rose-500/50 bg-rose-500/10 p-3 text-xs text-rose-200">{report.error}</p>
+          )}
 
           {/* Drift Diff List */}
           <div className="space-y-2.5 rounded-xl border border-slate-800 bg-[#090D16] p-4">
@@ -201,7 +207,7 @@ export function SchemaDriftStudio() {
             </div>
 
             {visibleItems.length === 0 ? (
-              <p className="text-xs text-emerald-400">No changes matching this filter.</p>
+              <p className="text-xs text-slate-400">{report.error ? 'Not compared.' : report.items.length === 0 ? 'The schemas agree in every field that was compared.' : 'No changes matching this filter.'}</p>
             ) : (
               <div className="space-y-2">
                 {visibleItems.map((item) => (
@@ -231,7 +237,7 @@ export function SchemaDriftStudio() {
                 Generated Migration Checklist
               </h2>
               <span className="font-mono text-xs text-emerald-400">
-                {checkedIds.size}/{report.checklist.length} ready
+                {report.checklist.filter((c) => checkedIds.has(c.id)).length}/{report.checklist.length} done
               </span>
             </div>
             <div className="space-y-1.5">
@@ -267,7 +273,7 @@ export function SchemaDriftStudio() {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-sky-300">
                 <Code2 className="h-3.5 w-3.5" />
-                <span>Auto-Generated TS Compatibility Adapter</span>
+                <span>Generated TypeScript adapter</span>
               </div>
               <button
                 type="button"

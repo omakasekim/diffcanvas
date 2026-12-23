@@ -47,6 +47,9 @@ export interface ImpactNode {
   exported: boolean;
   signature: string;
   hunks: DiffHunk[];
+  /** Declaration before and after, when the diff shows it. */
+  oldSignature?: string;
+  newSignature?: string;
   x: number;
   y: number;
 }
@@ -64,6 +67,8 @@ export interface StoryboardGraph {
   rangeLabel: string;
   isDemo: boolean;
   generatedAt: string;
+  /** What the reader should know about the source of this graph. */
+  notice?: string;
   nodes: ImpactNode[];
   edges: ImpactEdge[];
   files: ParsedFileDiff[];
