@@ -1,6 +1,6 @@
 {
   "name": "diffcanvas",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zero-config CLI and interactive spatial canvas that turns git diff into a symbol-level PR storyboard with impact radius analysis.",
   "type": "module",
   "bin": {

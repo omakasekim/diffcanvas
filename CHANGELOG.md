@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-24
 
 ### Fixed
 - A clean working tree, an unknown range, or a folder without git showed the sample diff (or the last commit, labelled as the working tree). The CLI now says what is the case, and the range picker goes back if a range fails.
