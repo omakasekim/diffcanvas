@@ -79,7 +79,13 @@ function jsonType(s: unknown, depth = 0): string {
     else return 'any';
   }
   const format = typeof s.format === 'string' ? `(${s.format})` : '';
-  const named = types.map((t) => (t === 'array' ? `${wrap(jsonType(s.items ?? {}, depth + 1))}[]` : t === 'string' || t === 'integer' || t === 'number' ? `${t}${format}` : t));
+  const list = () =>
+    Array.isArray(s.prefixItems) ? `[${s.prefixItems.map((x) => jsonType(x, depth + 1)).join(', ')}]` : `${wrap(jsonType(s.items ?? {}, depth + 1))}[]`;
+  const object = () => {
+    const value = isDict(s.additionalProperties) ? jsonType(s.additionalProperties, depth + 1) : 'any';
+    return value === 'any' ? 'object' : `Record<string, ${value}>`;
+  };
+  const named = types.map((t) => (t === 'array' ? list() : t === 'object' ? object() : t === 'string' || t === 'integer' || t === 'number' ? `${t}${format}` : t));
   if (s.nullable === true && !named.includes('null')) named.push('null');
   return named.join(' | ');
 }
@@ -111,31 +117,63 @@ function walkJsonSchema(schema: unknown, root: string, keys: string[], out: Fiel
     if (enumOf(schema.items)) put(out, root, [...keys, '[]'], { type: jsonType(schema.items), required: true, enumValues: enumOf(schema.items) });
     walkJsonSchema(schema.items, root, [...keys, '[]'], out, depth + 1);
   }
+  if (Array.isArray(schema.prefixItems)) schema.prefixItems.forEach((item, n) => walkJsonSchema(item, root, [...keys, `(item ${n + 1})`], out, depth + 1));
   if (isDict(schema.additionalProperties)) walkJsonSchema(schema.additionalProperties, root, [...keys, '*'], out, depth + 1);
+  if (isDict(schema.patternProperties)) {
+    for (const [pattern, sub] of Object.entries(schema.patternProperties)) {
+      put(out, root, [...keys, `(names like ${pattern})`], { type: jsonType(sub), required: false, enumValues: enumOf(sub) });
+      walkJsonSchema(sub, root, [...keys, `(names like ${pattern})`], out, depth + 1);
+    }
+  }
+  // "anyOf: [{...}, {type: null}]" is an object that may be null; with more objects each is an option of its own.
+  for (const key of ['oneOf', 'anyOf'] as const) {
+    if (!Array.isArray(schema[key])) continue;
+    const options = (schema[key] as unknown[]).filter((o) => !(isDict(o) && o.type === 'null'));
+    options.forEach((o, n) => walkJsonSchema(o, root, options.length === 1 ? keys : [...keys, `(option ${n + 1})`], out, depth + 1));
+  }
   // The members of allOf hold together, so their fields are fields of this object.
   if (Array.isArray(schema.allOf)) for (const part of schema.allOf) walkJsonSchema(part, root, keys, out, depth + 1);
 }
 
 /** Records a named schema: the type itself (for enums and scalars) and its fields. */
-function namedSchema(name: string, schema: unknown, out: Fields): void {
-  put(out, name, [], { type: jsonType(schema), required: false, enumValues: enumOf(schema) });
+function namedSchema(name: string, schema: unknown, out: Fields, required = false): void {
+  put(out, name, [], { type: jsonType(schema), required, enumValues: enumOf(schema) });
   walkJsonSchema(schema, name, [], out);
 }
 
 const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'];
 
+/** Follows "#/components/..." references inside the document. */
+function deref(doc: Dict, value: unknown): unknown {
+  let at = value;
+  for (let hops = 0; hops < 10 && isDict(at) && typeof at.$ref === 'string' && at.$ref.startsWith('#/'); hops++) {
+    let target: unknown = doc;
+    for (const part of at.$ref.slice(2).split('/')) {
+      const key = part.replace(/~1/g, '/').replace(/~0/g, '~');
+      target = isDict(target) && Object.hasOwn(target, key) ? target[key] : undefined;
+    }
+    at = target;
+  }
+  return at;
+}
+
 function walkOpenApi(doc: Dict, out: Fields): void {
   const components = isDict(doc.components) ? doc.components : {};
   const schemas = isDict(components.schemas) ? components.schemas : isDict(doc.definitions) ? doc.definitions : {};
   for (const [name, schema] of Object.entries(schemas)) namedSchema(name, schema, out);
-  const sharedParams = { ...(isDict(components.parameters) ? components.parameters : {}), ...(isDict(doc.parameters) ? doc.parameters : {}) } as Dict;
-  const bodySchema = (holder: unknown): unknown => {
-    if (!isDict(holder)) return undefined;
-    if (holder.schema !== undefined) return holder.schema;
-    const media = isDict(holder.content) ? Object.values(holder.content)[0] : undefined;
-    return isDict(media) ? media.schema : undefined;
+  /** Records the schema of a request or response body, one per media type. The name of JSON is left out. */
+  const body = (name: string, raw: unknown) => {
+    const holder = deref(doc, raw);
+    if (!isDict(holder)) return;
+    const required = holder.required === true;
+    if (holder.schema !== undefined) namedSchema(name, holder.schema, out, required);
+    for (const [media, m] of Object.entries(isDict(holder.content) ? holder.content : {})) {
+      if (isDict(m) && m.schema !== undefined) namedSchema(/^application\/json\b/.test(media) ? name : `${name} (${media})`, m.schema, out, required);
+    }
   };
-  for (const [path, item] of Object.entries(isDict(doc.paths) ? doc.paths : {})) {
+  const routes = [...Object.entries(isDict(doc.paths) ? doc.paths : {}), ...Object.entries(isDict(doc.webhooks) ? doc.webhooks : {}).map(([k, v]) => [`webhook ${k}`, v] as const)];
+  for (const [path, rawItem] of routes) {
+    const item = deref(doc, rawItem);
     if (!isDict(item)) continue;
     for (const method of METHODS) {
       const op = item[method];
@@ -143,32 +181,31 @@ function walkOpenApi(doc: Dict, out: Fields): void {
       const name = `${method.toUpperCase()} ${path}`;
       put(out, name, [], { type: 'operation', required: false });
       for (const raw of [...(Array.isArray(op.parameters) ? op.parameters : []), ...(Array.isArray(item.parameters) ? item.parameters : [])]) {
-        const p = isDict(raw) && typeof raw.$ref === 'string' ? sharedParams[refName(raw.$ref)] : raw;
+        const p = deref(doc, raw);
         if (!isDict(p)) continue;
-        if (p.in === 'body') namedSchema(`${name} body`, p.schema, out);
+        if (p.in === 'body') body(`${name} body`, p);
         else put(out, name, [`${String(p.in)}:${String(p.name)}`], { type: jsonType(p.schema ?? p), required: p.required === true, enumValues: enumOf(p.schema ?? p) });
       }
-      const body = bodySchema(op.requestBody);
-      if (body !== undefined) namedSchema(`${name} body`, body, out);
-      for (const [code, res] of Object.entries(isDict(op.responses) ? op.responses : {})) {
-        const schema = bodySchema(res);
-        if (schema !== undefined) namedSchema(`${name} ${code}`, schema, out);
-      }
+      body(`${name} body`, op.requestBody);
+      for (const [code, res] of Object.entries(isDict(op.responses) ? op.responses : {})) body(`${name} ${code}`, res);
     }
   }
 }
 
-function walkExample(value: unknown, keys: string[], out: Fields, depth = 0): void {
+/** Reads the fields of several values that stand in the same place, such as the items of a list. */
+function walkExamples(values: unknown[], keys: string[], out: Fields, depth = 0): void {
   if (depth > MAX_DEPTH) return;
-  if (Array.isArray(value)) {
-    if (value.length > 0) walkExample(value[0], [...keys, '[]'], out, depth + 1);
-    return;
-  }
-  if (!isDict(value)) return;
-  for (const [key, v] of Object.entries(value)) {
-    const t = v === null ? 'null' : Array.isArray(v) ? `${v.length === 0 ? 'any' : v[0] === null ? 'null' : Array.isArray(v[0]) ? 'array' : typeof v[0]}[]` : typeof v;
-    put(out, '', [...keys, key], { type: t, required: true });
-    walkExample(v, [...keys, key], out, depth + 1);
+  const kind = (v: unknown) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
+  const kinds = (vs: unknown[]) => [...new Set(vs.map(kind))].sort();
+  const items = values.filter(Array.isArray).flat(1) as unknown[];
+  if (items.length > 0) walkExamples(items, [...keys, '[]'], out, depth + 1);
+  const dicts = values.filter(isDict);
+  for (const key of new Set(dicts.flatMap((d) => Object.keys(d)))) {
+    const found = dicts.filter((d) => Object.hasOwn(d, key)).map((d) => d[key]);
+    const inner = kinds(found.filter(Array.isArray).flat(1) as unknown[]).join(' | ') || 'any';
+    const type = kinds(found).map((k) => (k === 'array' ? `${wrap(inner)}[]` : k)).join(' | ');
+    put(out, '', [...keys, key], { type, required: found.length === dicts.length });
+    walkExamples(found, [...keys, key], out, depth + 1);
   }
 }
 
@@ -455,7 +492,7 @@ export function parseSchemaInput(raw: string): { format: SchemaFormat; fields: F
     } catch (e) {
       return { format: 'json-schema', fields, error: `is not valid ${isYaml ? 'YAML' : 'JSON'}: ${(e instanceof Error ? e.message : String(e)).split('\n')[0]}` };
     }
-    if (isDict(doc) && (doc.openapi || doc.swagger || isDict(doc.components) || isDict(doc.paths))) {
+    if (isDict(doc) && (doc.openapi || doc.swagger || isDict(doc.components) || isDict(doc.paths) || isDict(doc.webhooks))) {
       walkOpenApi(doc, fields);
       return { format: 'openapi', fields, error: fields.size === 0 ? 'has no paths and no schemas' : undefined };
     }
@@ -465,7 +502,7 @@ export function parseSchemaInput(raw: string): { format: SchemaFormat; fields: F
       for (const defs of [doc.$defs, doc.definitions]) if (isDict(defs)) for (const [name, d] of Object.entries(defs)) namedSchema(name, d, fields);
       return { format: 'json-schema', fields };
     }
-    walkExample(doc, [], fields);
+    walkExamples([doc], [], fields);
     return { format: 'json-example', fields, error: fields.size === 0 ? 'has no fields' : undefined };
   }
   const graphql = !/\binterface\s+\w+[^{]*\{[^}]*;|\btype\s+\w+(?:<[^>]*>)?\s*=|\bexport\b/.test(text) && /\b(?:type|input|interface|enum|union|scalar)\s+[A-Za-z_]\w*/.test(text) && (/\b(?:type|input|union|scalar)\s+\w+[^={]*[{=]/.test(text) || /^enum\s/m.test(text));
@@ -512,7 +549,7 @@ export function generateMigrationAdapter(report: SchemaDriftReport, fields: Fiel
     if (!f || f.outputOnly) continue;
     const steps = byRoot.get(f.root) ?? [];
     byRoot.set(f.root, steps);
-    if (f.keys.length === 0 || f.keys.some((k) => k === '(root)' || k === '(args)' || /^(?:query|path|header|cookie|formData):/.test(k))) {
+    if (f.keys.length === 0 || f.keys.some((k) => /^\((?:root|args|option \d+|item \d+|names like .*)\)$/s.test(k) || /^(?:query|path|header|cookie|formData):/.test(k))) {
       steps.push(`  // By hand: ${item.reason.replace(/[\r\n]+/g, ' ')}`);
       continue;
     }
@@ -565,7 +602,7 @@ function unionParts(type: string): string[] {
 /** Every value of type `a` is also valid for type `b`. */
 function isWidening(a: string, b: string): boolean {
   const to = new Set(unionParts(b));
-  return b === 'any' || unionParts(a).every((p) => to.has(p) || (p === 'integer' && to.has('number')));
+  return b === 'any' || unionParts(a).every((p) => to.has(p) || (p === 'integer' && to.has('number')) || (p.startsWith('Record<') && to.has('object')));
 }
 
 export function compareSchemas(beforeRaw: string, afterRaw: string): SchemaDriftReport {
@@ -707,7 +744,10 @@ export function compareSchemas(beforeRaw: string, afterRaw: string): SchemaDrift
   for (const [path, af] of after.fields) {
     if (!before.fields.has(path)) {
       if (inMissingRoot(af, before.fields) || inMissingParent(af, before.fields, after.fields)) continue;
-      const breaking = af.required && !af.outputOnly && af.defaultValue === undefined;
+      // The body of an operation that is new itself breaks nobody.
+      const operation = af.keys.length === 0 ? /^(.*) (?:body|\d\d\d|\dXX|default)(?: \([^)]*\))?$/.exec(path)?.[1] : undefined;
+      const isNewOperation = operation !== undefined && !before.fields.has(operation);
+      const breaking = af.required && !af.outputOnly && af.defaultValue === undefined && !isNewOperation;
       items.push({
         id: `added:${path}`,
         path,

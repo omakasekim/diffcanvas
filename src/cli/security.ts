@@ -9,7 +9,8 @@
  */
 
 const MAX_RANGE_LENGTH = 256;
-const GIT_RANGE_RE = /^[A-Za-z0-9_./~^@{}][A-Za-z0-9_./~^@{}-]*$/;
+// Everything git allows in a branch name ("feat/#12-x", "기능"), plus "~", "^" and "@{1}". Never a leading "-".
+const GIT_RANGE_RE = /^(?!-)[^\s\p{Cc}\p{Cf}:?*[\\]+$/u;
 
 /** True for revision/range strings like `main`, `HEAD~3`, `main..feature/x`, `v1.2.0...HEAD`. */
 export function isSafeGitRange(range: string): boolean {

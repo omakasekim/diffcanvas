@@ -78,7 +78,7 @@ async function git(cwd: string, args: string[]): Promise<string> {
 }
 
 // The user's git settings must not change the format that the parser reads.
-const DIFF_ARGS = ['-c', 'core.quotePath=true', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/', '--find-renames', '--unified=5'];
+const DIFF_ARGS = ['-c', 'core.quotePath=true', '-c', 'diff.relative=false', '-c', 'diff.submodule=short', '-c', 'diff.interHunkContext=0', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/', '--find-renames', '--unified=5'];
 
 async function loadStoryboard(cwd: string, range: string): Promise<StoryboardGraph> {
   if (range !== 'working') {

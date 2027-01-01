@@ -29,7 +29,7 @@ Options: `--port <n>` (default 4321), `--no-open`, `--help`, `--version`. Wrong 
 
 ## Schema drift
 
-Compares OpenAPI (JSON or YAML, with endpoints and parameters), JSON Schema, TypeScript interfaces and types, GraphQL, or two plain JSON examples. A side that cannot be read gives an error, never "compatible". Not compared: number and length limits, patterns, and references to other files. For GraphQL output types the rules are those of graphql-js: a new field is safe, a field that becomes nullable is not. OpenAPI components are judged for both directions, since a component does not say whether it is sent or received.
+Compares OpenAPI (JSON or YAML, with endpoints and parameters), JSON Schema, TypeScript interfaces and types, GraphQL, or two plain JSON examples. A side that cannot be read gives an error, never "compatible". Shared request bodies and responses, every media type and webhooks count. Not compared: number and length limits, text patterns, whether unknown fields are allowed (`additionalProperties: false`), responses without a schema, and references to other files. For GraphQL output types the rules are those of graphql-js: a new field is safe, a field that becomes nullable is not. OpenAPI components are judged for both directions, since a component does not say whether it is sent or received.
 
 The generated TypeScript adapter works on nested objects and lists, leaves its input alone, and throws where the schemas do not say which value is right.
 
