@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1 - 2027-01-02
+
+### Fixed
+- Schema drift said nothing about breaking changes in many real OpenAPI documents: request bodies and responses behind a `$ref` to shared components, every media type but the first, a request body that becomes required, and webhooks. All are compared now.
+- JSON Schema: changes were missed in maps (`additionalProperties`), tuples (`prefixItems`), `patternProperties`, objects that may be null (`anyOf` with `null`) and the objects of a union.
+- JSON examples: only the first item of a list was read. All items count now, and a field that some items lack is optional.
+- CLI: with the git setting `diff.relative` every file outside the current folder was missing from the map, and with `diff.submodule=log` submodule changes were.
+- CLI: branch names with `#`, `+`, `'`, `%` or letters beyond ASCII (`feat/#12-login`, `기능`) were refused as "not a git range".
+
 ## 0.3.0 - 2026-12-24
 
 ### Fixed
